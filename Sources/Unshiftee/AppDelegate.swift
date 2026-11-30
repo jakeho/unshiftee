@@ -4,10 +4,10 @@ import ServiceManagement
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private enum Disclaimer {
     static let acceptanceKey = "acceptedDisclaimerVersion"
-    static let currentVersion = 1
+    static let currentVersion = 2
     static let title = "Use Unshiftee at Your Own Risk"
     static let summary = """
-      Unshiftee removes the Shiftee Desktop login item and can force-terminate its process.
+      Unshiftee removes the Shiftee Desktop login item and can force-terminate its process. On managed Macs, termination pauses Shiftee relaunch and reinstallation until you choose Restore Shiftee Management. You can save your administrator password in Keychain to authorize this without a prompt. The pause persists after quitting or restarting.
 
       You must follow applicable law, workplace rules, overtime approval and reporting requirements, security policies, and employment agreements. Use Unshiftee only on devices and accounts you have authority to control.
 
@@ -59,6 +59,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     interval: .seconds(checkInterval.seconds ?? CheckInterval.fiveMinutes.rawValue)
   )
   private let hotKeyManager = HotKeyManager()
+  private let keepAlive = KeepAliveController()
+  private let credentials = AdministratorCredentials()
+  private let managementQueue = DispatchQueue(label: "io.jakeho.unshiftee.management", qos: .userInitiated)
+  private var isUpdatingKeepAlive = false
   private let timeFormatter: DateFormatter = {
     let formatter = DateFormatter()
     formatter.dateStyle = .none
@@ -69,6 +73,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private var statusItem: NSStatusItem?
   private var statusMenuItem: NSMenuItem?
   private var launchAtLoginMenuItem: NSMenuItem?
+  private var savePasswordMenuItem: NSMenuItem?
+  private var removePasswordMenuItem: NSMenuItem?
+  private var restoreKeepAliveMenuItem: NSMenuItem?
   private var checkIntervalMenuItems: [CheckInterval: NSMenuItem] = [:]
 
   func applicationDidFinishLaunching(_ notification: Notification) {
@@ -108,6 +115,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
   func menuWillOpen(_ menu: NSMenu) {
     refreshLaunchAtLoginItem()
+    refreshKeepAliveItem()
   }
 
   private func configureMainMenu() {
@@ -186,6 +194,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     automaticChecksItem.submenu = automaticChecksMenu
     menu.addItem(automaticChecksItem)
+    menu.addItem(.separator())
+
+    let savePasswordItem = NSMenuItem(
+      title: "Save Administrator Password…",
+      action: #selector(saveAdministratorPassword),
+      keyEquivalent: ""
+    )
+    savePasswordItem.target = self
+    menu.addItem(savePasswordItem)
+    savePasswordMenuItem = savePasswordItem
+
+    let removePasswordItem = NSMenuItem(
+      title: "Remove Saved Password",
+      action: #selector(removeAdministratorPassword),
+      keyEquivalent: ""
+    )
+    removePasswordItem.target = self
+    menu.addItem(removePasswordItem)
+    removePasswordMenuItem = removePasswordItem
+    menu.addItem(.separator())
 
     let terminateItem = NSMenuItem(
       title: "Terminate Shiftee Now",
@@ -194,6 +222,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     )
     terminateItem.target = self
     menu.addItem(terminateItem)
+
+    let restoreItem = NSMenuItem(
+      title: "Restore Shiftee Management",
+      action: #selector(restoreShifteeManagement),
+      keyEquivalent: ""
+    )
+    restoreItem.target = self
+    menu.addItem(restoreItem)
+    restoreKeepAliveMenuItem = restoreItem
 
     let shortcutItem = NSMenuItem(
       title: "Shortcut: ⌃⌥⌘S",
@@ -272,15 +309,137 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   }
 
   @objc private func terminateShiftee() {
-    let count = ShifteeController.forceTerminate()
-    if count == 0 {
-      setStatus("Shiftee is not running")
-    } else {
-      setStatus("Terminated Shiftee")
+    guard !isUpdatingKeepAlive else { return }
+    isUpdatingKeepAlive = true
+    setStatus("Preparing Shiftee termination…")
+    refreshKeepAliveItem()
+
+    // Keychain and sudo must never open a prompt while Shiftee is blocking input.
+    managementQueue.async { [weak self] in
+      guard let self else { return }
+      do {
+        let controller = KeepAliveController { command in
+          let password = try self.credentials.load(allowInteraction: false)
+          return try SudoRunner.execute(command, password: password)
+        }
+        _ = try controller.pauseIfNeeded()
+        DispatchQueue.main.async {
+          let result = ShifteeController.forceTerminate()
+          if result.running == 0 {
+            self.setStatus("Shiftee is not running")
+          } else if result.requested < result.running {
+            self.setStatus("Could not request Shiftee termination")
+          } else {
+            self.setStatus("Requested Shiftee termination")
+          }
+          self.isUpdatingKeepAlive = false
+          self.refreshKeepAliveItem()
+        }
+      } catch {
+        DispatchQueue.main.async {
+          self.setStatus("Could not pause Shiftee management: \(error.localizedDescription)")
+          self.isUpdatingKeepAlive = false
+          self.refreshKeepAliveItem()
+        }
+      }
+    }
+  }
+
+  @objc private func saveAdministratorPassword() {
+    guard !isUpdatingKeepAlive else { return }
+    NSApp.activate(ignoringOtherApps: true)
+    let alert = NSAlert()
+    alert.messageText = "Save Administrator Password"
+    alert.informativeText = "Your password is saved in macOS Keychain and used to pause Shiftee management when you request termination. Saving it does not pause management."
+    alert.addButton(withTitle: "Save")
+    alert.addButton(withTitle: "Cancel")
+    let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+    field.placeholderString = "Administrator password"
+    alert.accessoryView = field
+    alert.window.initialFirstResponder = field
+    guard alert.runModal() == .alertFirstButtonReturn else { return }
+    let password = field.stringValue
+    field.stringValue = ""
+    guard !password.isEmpty, !password.contains("\n"), !password.contains("\r"), !password.contains("\0"), password.utf8.count <= 1024 else {
+      showError(title: "Could Not Save Password", message: AdministratorCredentials.CredentialError.invalidPassword.localizedDescription)
+      return
     }
 
-    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(500)) { [weak self] in
-      self?.monitor.checkNow()
+    isUpdatingKeepAlive = true
+    refreshKeepAliveItem()
+    setStatus("Verifying administrator password…")
+    managementQueue.async { [weak self] in
+      guard let self else { return }
+      var passwordWasSaved = false
+      do {
+        try SudoRunner.validate(Data(password.utf8))
+        try self.credentials.save(password)
+        passwordWasSaved = true
+        // Permit any Keychain access confirmation now, then verify silent access.
+        _ = try self.credentials.load(allowInteraction: true)
+        _ = try self.credentials.load(allowInteraction: false)
+        DispatchQueue.main.async {
+          self.setStatus("Administrator password saved")
+          self.isUpdatingKeepAlive = false
+          self.refreshKeepAliveItem()
+        }
+      } catch {
+        DispatchQueue.main.async {
+          self.isUpdatingKeepAlive = false
+          self.refreshKeepAliveItem()
+          if passwordWasSaved {
+            self.setStatus("Password saved; Keychain access check failed")
+            self.showError(
+              title: "Password Saved, but Access Check Failed",
+              message: "The password remains in Keychain. Use Remove Saved Password to delete it. \(error.localizedDescription)"
+            )
+          } else {
+            self.setStatus("Could not save administrator password")
+            self.showError(title: "Could Not Save Password", message: error.localizedDescription)
+          }
+        }
+      }
+    }
+  }
+
+  @objc private func removeAdministratorPassword() {
+    guard !isUpdatingKeepAlive else { return }
+    do {
+      try credentials.remove()
+      setStatus("Saved administrator password removed")
+    } catch {
+      showError(title: "Could Not Remove Password", message: error.localizedDescription)
+    }
+  }
+
+  @objc private func restoreShifteeManagement() {
+    guard !isUpdatingKeepAlive else { return }
+    isUpdatingKeepAlive = true
+    defer {
+      isUpdatingKeepAlive = false
+      refreshKeepAliveItem()
+    }
+    do {
+      try keepAlive.restore()
+      setStatus("Shiftee management restored")
+    } catch {
+      setStatus("Could not restore Shiftee management")
+      showError(title: "Could Not Restore Shiftee Management", message: error.localizedDescription)
+    }
+  }
+
+  private func refreshKeepAliveItem() {
+    guard let item = restoreKeepAliveMenuItem else { return }
+    let state = keepAlive.state()
+    savePasswordMenuItem?.isEnabled = !isUpdatingKeepAlive
+    removePasswordMenuItem?.isEnabled = !isUpdatingKeepAlive
+    item.isEnabled = state == .pausedByUnshiftee && !isUpdatingKeepAlive
+    switch state {
+    case .unavailable: item.title = "Shiftee Management Not Found"
+    case .active: item.title = "Shiftee Management Active"
+    case .pausedByUnshiftee: item.title = "Restore Shiftee Management"
+    case .pausedExternally: item.title = "Shiftee Management Paused Externally"
+    case .invalidPause: item.title = "Shiftee Pause File Invalid"
     }
   }
 

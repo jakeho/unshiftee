@@ -3,16 +3,19 @@ import AppKit
 enum ShifteeController {
   static let bundleIdentifier = "io.shiftee.desktop"
 
-  @discardableResult
-  static func forceTerminate() -> Int {
+  struct TerminationResult {
+    let running: Int
+    let requested: Int
+  }
+
+  static func forceTerminate() -> TerminationResult {
     let applications = NSRunningApplication.runningApplications(
       withBundleIdentifier: bundleIdentifier
     )
 
-    for application in applications {
-      application.forceTerminate()
+    let requested = applications.reduce(0) { count, application in
+      count + (application.forceTerminate() ? 1 : 0)
     }
-
-    return applications.count
+    return TerminationResult(running: applications.count, requested: requested)
   }
 }
