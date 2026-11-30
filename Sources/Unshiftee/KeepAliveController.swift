@@ -34,7 +34,7 @@ struct KeepAliveController {
 
   init(
     directory: URL = Self.defaultDirectory,
-    authorize: @escaping (String) throws -> String = Self.runAsAdministrator
+    authorize: @escaping (String) throws -> String
   ) {
     self.directory = directory
     self.authorize = authorize
@@ -108,21 +108,5 @@ struct KeepAliveController {
 
   private func shellQuote(_ value: String) -> String {
     "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
-  }
-
-  private static func runAsAdministrator(_ command: String) throws -> String {
-    let escaped = command.replacingOccurrences(of: "\\", with: "\\\\")
-      .replacingOccurrences(of: "\"", with: "\\\"")
-      .replacingOccurrences(of: "\n", with: "\\n")
-    guard let script = NSAppleScript(source: "do shell script \"\(escaped)\" with administrator privileges") else {
-      throw OperationError.unexpectedResult
-    }
-    var error: NSDictionary?
-    let result = script.executeAndReturnError(&error)
-    if let error {
-      let message = error[NSAppleScript.errorMessage] as? String ?? "Administrator authorization failed."
-      throw OperationError.authorization(message)
-    }
-    return result.stringValue ?? ""
   }
 }
