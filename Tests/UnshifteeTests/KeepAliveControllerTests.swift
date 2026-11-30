@@ -99,4 +99,13 @@ final class KeepAliveControllerTests: XCTestCase {
     XCTAssertThrowsError(try failingController.pauseIfNeeded())
     XCTAssertEqual(controller.state(), .active)
   }
+
+  func testAuthorizationFailureDuringRestorePreservesPause() throws {
+    _ = try controller.pauseIfNeeded()
+    let failingController = KeepAliveController(directory: directory) { _ in
+      throw KeepAliveController.OperationError.authorization("Unavailable")
+    }
+    XCTAssertThrowsError(try failingController.restore())
+    XCTAssertEqual(controller.state(), .pausedByUnshiftee)
+  }
 }

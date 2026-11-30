@@ -59,8 +59,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     interval: .seconds(checkInterval.seconds ?? CheckInterval.fiveMinutes.rawValue)
   )
   private let hotKeyManager = HotKeyManager()
-  private let keepAlive = KeepAliveController()
   private let credentials = AdministratorCredentials()
+  private lazy var keepAlive = KeepAliveController { [credentials] command in
+    let password = try credentials.load(allowInteraction: false)
+    return try SudoRunner.execute(command, password: password)
+  }
   private let managementQueue = DispatchQueue(label: "io.jakeho.unshiftee.management", qos: .userInitiated)
   private var isUpdatingKeepAlive = false
   private let timeFormatter: DateFormatter = {
@@ -318,11 +321,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     managementQueue.async { [weak self] in
       guard let self else { return }
       do {
-        let controller = KeepAliveController { command in
-          let password = try self.credentials.load(allowInteraction: false)
-          return try SudoRunner.execute(command, password: password)
-        }
-        _ = try controller.pauseIfNeeded()
+        _ = try self.keepAlive.pauseIfNeeded()
         DispatchQueue.main.async {
           let result = ShifteeController.forceTerminate()
           if result.running == 0 {
@@ -350,7 +349,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     NSApp.activate(ignoringOtherApps: true)
     let alert = NSAlert()
     alert.messageText = "Save Administrator Password"
-    alert.informativeText = "Your password is saved in macOS Keychain and used to pause Shiftee management when you request termination. Saving it does not pause management."
+    alert.informativeText = "Your password is saved in macOS Keychain and used to pause or restore Shiftee management. Saving it does not pause management."
     alert.addButton(withTitle: "Save")
     alert.addButton(withTitle: "Cancel")
     let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
@@ -415,16 +414,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   @objc private func restoreShifteeManagement() {
     guard !isUpdatingKeepAlive else { return }
     isUpdatingKeepAlive = true
-    defer {
-      isUpdatingKeepAlive = false
-      refreshKeepAliveItem()
-    }
-    do {
-      try keepAlive.restore()
-      setStatus("Shiftee management restored")
-    } catch {
-      setStatus("Could not restore Shiftee management")
-      showError(title: "Could Not Restore Shiftee Management", message: error.localizedDescription)
+    setStatus("Restoring Shiftee management…")
+    refreshKeepAliveItem()
+
+    managementQueue.async { [weak self] in
+      guard let self else { return }
+      do {
+        try self.keepAlive.restore()
+        DispatchQueue.main.async {
+          self.setStatus("Shiftee management restored")
+          self.isUpdatingKeepAlive = false
+          self.refreshKeepAliveItem()
+        }
+      } catch {
+        DispatchQueue.main.async {
+          self.setStatus("Could not restore Shiftee management")
+          self.isUpdatingKeepAlive = false
+          self.refreshKeepAliveItem()
+          self.showError(title: "Could Not Restore Shiftee Management", message: error.localizedDescription)
+        }
+      }
     }
   }
 
