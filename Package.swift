@@ -15,5 +15,6 @@ let package = Package(
             name: "Unshiftee",
             path: "Sources/Unshiftee"
         ),
+        .testTarget(name: "UnshifteeTests", dependencies: ["Unshiftee"]),
     ]
 )

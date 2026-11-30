@@ -6,7 +6,7 @@ Unshiftee is a tiny native macOS menu-bar app for one deliberately narrow job:
 - Terminate the running Shiftee app with `Control–Option–Command–S`.
 - Run an on-demand check or terminate Shiftee from the menu-bar icon.
 
-The app icon is a tired-but-determined software engineer returning to the laptop while an alarm clock tries to close it. The original generated artwork is preserved at `Resources/AppIcon.png`; the application bundle uses the derived multi-resolution `Resources/AppIcon.icns`.
+The app icon is a tired-but-determined software engineer returning to the laptop while an alarm clock tries to close it. The original artwork is preserved at `Resources/AppIcon.png`; the revised artwork is at `Resources/AppIcon-left-hand-v8.png`, and the application bundle uses the derived multi-resolution `Resources/AppIcon.icns`.
 
 It has no third-party dependencies and does not use Accessibility or Input Monitoring permissions. macOS will ask for Automation permission because removing another app's login item goes through System Events.
 
@@ -46,7 +46,7 @@ The global shortcut is registered with macOS through the Carbon hot-key API. It 
 
 ## Privacy
 
-Unshiftee does not use the network, collect data, or read keystrokes. It registers only the single documented shortcut and invokes this equivalent AppleScript operation:
+Unshiftee does not use the network, collect data, or read keystrokes. If you choose to save an administrator password, Unshiftee stores it in your macOS Keychain and passes it to `sudo` through standard input when it needs to pause management. The password is a reusable administrator credential; access to the unlocked Keychain and its access permissions matter. Use **Remove Saved Password** to delete it. Unshiftee registers only the single documented shortcut and invokes this equivalent AppleScript operation for login-item checks:
 
 ```applescript
 tell application "System Events"
@@ -55,3 +55,13 @@ tell application "System Events"
     end if
 end tell
 ```
+
+### Managed Shiftee keep-alive
+
+On Macs with the Musinsa keep-alive script at `/Library/Management/musinsa/shiftee-keepalive`, choose **Save Administrator Password…** while the screen is accessible. Unshiftee verifies your password with `sudo` and stores it in macOS Keychain. Saving the password does not create a `pause` file or affect Shiftee management.
+
+When you choose **Terminate Shiftee Now** or use the shortcut, Unshiftee reads the saved password without a Keychain prompt and uses it to create the supported `pause` file before requesting termination. If the password or Keychain is unavailable, or authorization fails, Unshiftee leaves Shiftee running and reports the error in its menu status. It does not show a dialog during termination. An existing pause created outside Unshiftee also allows termination without using the saved password. The pause stops the companion guard from reinstalling a missing Shiftee app and remains in place after Unshiftee quits or the Mac restarts.
+
+Choose **Restore Shiftee Management** to remove a pause created by Unshiftee. The keep-alive agent may take five minutes or longer to notice and relaunch Shiftee. Unshiftee preserves a pre-existing or changed pause file and displays **Shiftee Management Paused Externally**; an administrator can decide whether to remove that file. Restoring management does not undo login-item removals or change Unshiftee's scheduled checks.
+
+The installed script checks the pause file before launching Shiftee, but a launch already past that check can still race with termination. Other launch mechanisms are outside this control. If a privileged operation times out, check the management status: its child process might still create the pause file. On Macs without the script, termination works as before.
